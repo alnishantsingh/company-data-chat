@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Company Data Chat</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2330;--muted:#6b7280;--line:#e5e7eb;--acc:#2f5bea;--ok:#15803d;--warn:#b45309;--bad:#b91c1c}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,Segoe UI,sans-serif;background:var(--bg);color:var(--ink);display:grid;grid-template-columns:320px 1fr;height:100vh}
+aside{background:var(--card);border-right:1px solid var(--line);padding:18px;overflow:auto}
+h1{font-size:18px;margin:0 0 14px}h2{font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:22px 0 8px}
+#drop{border:2px dashed var(--line);border-radius:10px;padding:22px;text-align:center;color:var(--muted);cursor:pointer}
+#drop.over{border-color:var(--acc);color:var(--acc)}
+.doc{display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--line);font-size:13px}
+.doc button{border:0;background:none;color:var(--bad);cursor:pointer}
+main{display:flex;flex-direction:column;height:100vh}
+#chat{flex:1;overflow:auto;padding:24px}
+.msg{max-width:760px;margin:0 auto 16px;padding:12px 16px;border-radius:12px;background:var(--card);border:1px solid var(--line)}
+.user{background:#eef2ff;border-color:#dbe3ff}
+.meta{display:flex;gap:10px;align-items:center;margin-top:8px;font-size:12px;color:var(--muted)}
+.bar{width:120px;height:6px;background:var(--line);border-radius:3px;overflow:hidden}.bar i{display:block;height:100%}
+details{margin-top:8px;font-size:13px}details div{background:var(--bg);padding:8px;border-radius:6px;margin-top:6px;white-space:pre-wrap}
+form{display:flex;gap:8px;padding:16px;border-top:1px solid var(--line);background:var(--card)}
+input[type=text]{flex:1;padding:12px;border:1px solid var(--line);border-radius:8px;font:inherit}
+form button,.btn{padding:10px 18px;border:0;border-radius:8px;background:var(--acc);color:#fff;font:inherit;cursor:pointer}
+.small{font-size:12px;color:var(--muted)}
+#graph{width:100%;height:240px;border:1px solid var(--line);border-radius:8px}
+</style>
+</head>
+<body>
+<aside>
+  <h1>Company Data Chat</h1>
+  <div id="drop">Drop files here or click<br><span class="small">PDF, DOCX, XLSX, CSV, TXT, MD, JSON</span></div>
+  <input type="file" id="file" multiple hidden>
+  <div id="upmsg" class="small"></div>
+  <h2>Documents</h2><div id="docs"></div>
+  <h2>Information graph</h2><svg id="graph"></svg>
+  <h2>Memory</h2><button class="btn" onclick="clearMem()">Clear conversation</button>
+</aside>
+<main>
+  <div id="chat"></div>
+  <form id="f"><input type="text" id="q" placeholder="Ask a question about your data…" autocomplete="off"><button>Ask</button></form>
+</main>
+<script>
+const _fetch = window.fetch;
+window.fetch = async (...a) => { const r = await _fetch(...a); if (r.status === 401) location.href = '/login'; return r; };
+const S = localStorage.session || (localStorage.session = crypto.randomUUID());
+const $ = s => document.querySelector(s);
+const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+async function loadDocs(){
+  const d = await (await fetch('/api/documents')).json();
+  $('#docs').innerHTML = d.length ? d.map(x=>`<div class="doc"><span>${esc(x.name)} <span class="small">(${x.chunks})</span></span><button onclick="del(${x.id})">✕</button></div>`).join('') : '<p class="small">No documents yet.</p>';
+  drawGraph();
+}
+async function del(id){ await fetch('/api/documents/'+id,{method:'DELETE'}); loadDocs(); }
+async function upload(files){
+  const fd = new FormData(); [...files].forEach(f=>fd.append('files',f));
+  $('#upmsg').textContent = 'Indexing…';
+  const r = await (await fetch('/api/upload',{method:'POST',body:fd})).json();
+  $('#upmsg').textContent = r.map(x=>x.error?`${x.file}: ${x.error}`:`${x.file}: ${x.chunks} chunks`).join(' · ');
+  loadDocs();
+}
+const drop=$('#drop'); drop.onclick=()=>$('#file').click(); $('#file').onchange=e=>upload(e.target.files);
+drop.ondragover=e=>{e.preventDefault();drop.classList.add('over')}; drop.ondragleave=()=>drop.classList.remove('over');
+drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');upload(e.dataTransfer.files)};
+
+function add(html, cls){ const d=document.createElement('div'); d.className='msg '+cls; d.innerHTML=html; $('#chat').append(d); d.scrollIntoView(); return d; }
+$('#f').onsubmit = async e => {
+  e.preventDefault(); const q=$('#q').value.trim(); if(!q) return; $('#q').value='';
+  add(esc(q),'user'); const p = add('<span class="small">Thinking…</span>','bot');
+  const r = await (await fetch('/api/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q,session:S})})).json();
+  const c = r.confidence, col = c>=70?'var(--ok)':c>=45?'var(--warn)':'var(--bad)';
+  p.innerHTML = `<div style="white-space:pre-wrap">${esc(r.answer)}</div>
+    <div class="meta"><b style="color:${col}">Confidence ${c}%</b><span class="bar"><i style="width:${c}%;background:${col}"></i></span><span>${esc(r.mode)}</span></div>
+    ${r.sources.length?`<details><summary>Sources (${r.sources.length})</summary>${r.sources.map(s=>`<div><b>${esc(s.source)}</b>\n${esc(s.snippet)}…</div>`).join('')}</details>`:''}`;
+};
+async function clearMem(){ await fetch('/api/memory/'+S,{method:'DELETE'}); $('#chat').innerHTML=''; }
+
+async function drawGraph(){
+  const g = await (await fetch('/api/graph')).json(), svg=$('#graph'), W=svg.clientWidth, H=240;
+  const n = g.nodes.slice(0,30), idx = Object.fromEntries(n.map((x,i)=>[x.id,i]));
+  n.forEach((x,i)=>{const a=i/n.length*2*Math.PI; x.x=W/2+Math.cos(a)*(W/2-40); x.y=H/2+Math.sin(a)*(H/2-20);});
+  svg.innerHTML = g.edges.filter(e=>e.a in idx&&e.b in idx).map(e=>{const a=n[idx[e.a]],b=n[idx[e.b]];return `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="#c7cede" stroke-width="${Math.min(3,e.weight)}"/>`}).join('')
+   + n.map(x=>`<circle cx="${x.x}" cy="${x.y}" r="4" fill="#2f5bea"/><text x="${x.x+5}" y="${x.y-5}" font-size="9" fill="#374151">${esc(x.name.slice(0,16))}</text>`).join('');
+}
+loadDocs();
+</script>
+</body>
+</html>
